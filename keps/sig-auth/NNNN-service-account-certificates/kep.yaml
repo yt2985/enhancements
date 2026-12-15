@@ -1,0 +1,58 @@
+title: Service Account Certificates
+kep-number: NNNN
+authors:
+  - "@yt2985"
+owning-sig: sig-auth
+participating-sigs:
+  - sig-api-machinery
+status: provisional
+creation-date: 2026-12-07
+reviewers:
+  - "@ahmedtd"
+  - TBD
+approvers:
+  - TBD
+
+see-also:
+  - "/keps/sig-auth/3257-cluster-trust-bundles"
+  - "/keps/sig-auth/4317-pod-certificates"
+  - "/keps/sig-auth/6283-leveraging-certificate-apis-in-platform"
+replaces: []
+
+# The target maturity stage in the current dev cycle for this KEP.
+stage: alpha
+
+# The most recent milestone for which work toward delivery of this KEP has been
+# done. This can be the current (upcoming) milestone, if it is being actively
+# worked on.
+latest-milestone: "v1.39"
+
+# The milestone at which this feature was, or is targeted to be, at each stage.
+milestone:
+  alpha: "v1.39"
+  beta: ""
+  stable: ""
+
+# The following PRR answers are required at alpha release
+# List the feature gate name and the components for which it must be enabled
+feature-gates:
+  - name: ServiceAccountCertificateSigner
+    components:
+      - kube-controller-manager
+  - name: ServiceAccountCertificateAuthentication
+    components:
+      - kube-apiserver
+  - name: InClusterServiceAccountCertificates
+    components:
+      - client-go
+disable-supported: true
+
+# The following PRR answers are required at beta release
+metrics:
+  - serviceaccount_certificate_signer_requests_total
+  - serviceaccount_certificate_signer_issuance_duration_seconds
+  - serviceaccount_certificate_signer_ca_expiration_timestamp_seconds
+  - apiserver_authentication_serviceaccount_certificate_attempts_total
+  - apiserver_authentication_serviceaccount_certificate_duration_seconds
+  - apiserver_authentication_serviceaccount_certificate_trust_anchors
+  - apiserver_authentication_serviceaccount_certificate_client_ca_overlap
