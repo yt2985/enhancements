@@ -5,8 +5,10 @@ authors:
 owning-sig: sig-auth
 participating-sigs:
   - sig-api-machinery
+  - sig-node
 status: provisional
 creation-date: 2026-12-07
+last-updated: 2026-12-22
 reviewers:
   - "@ahmedtd"
   - TBD
@@ -42,6 +44,12 @@ feature-gates:
   - name: ServiceAccountCertificateAuthentication
     components:
       - kube-apiserver
+  - name: CertificateReview
+    components:
+      - kube-apiserver
+  - name: KubeletServiceAccountCertificateAuthentication
+    components:
+      - kubelet
   - name: InClusterServiceAccountCertificates
     components:
       - client-go
@@ -56,3 +64,5 @@ metrics:
   - apiserver_authentication_serviceaccount_certificate_duration_seconds
   - apiserver_authentication_serviceaccount_certificate_trust_anchors
   - apiserver_authentication_serviceaccount_certificate_client_ca_overlap
+  - apiserver_delegated_certificate_authn_request_total
+  - apiserver_delegated_certificate_authn_request_duration_seconds
