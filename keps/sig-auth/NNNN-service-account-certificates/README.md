@@ -154,7 +154,7 @@ A built-in service account signer will close these gaps:
 
 ## Proposal
 
-This KEP has six parts, in the order of the pre-KEP's implementation phases:
+This KEP has six parts, listed in implementation order, because each part depends on earlier ones:
 
 1. **Signer.** A new kube-controller-manager controller will issue certificates for PodCertificateRequests that target `kubernetes.io/service-account-identity`.
 2. **Trust anchors.** A new kube-controller-manager controller will publish the signer's trust anchors in ClusterTrustBundles, labeled with the cluster's SPIFFE trust domain.
@@ -709,7 +709,7 @@ authentication:
 | `trustDomain` | The cluster's SPIFFE trust domain. Must match kube-apiserver's `--service-account-spiffe-trust-domain`. Defaults to `cluster.local`. |
 | `cacheTTL` | How long kubelet caches review results. Defaults to `2m`, like `authentication.webhook.cacheTTL`. |
 
-The pre-KEP proposed a kubelet flag, `--service-account-spiffe-trust-domain`. This KEP uses configuration fields instead, because kubelet adds new settings to its configuration file rather than as command-line flags.
+Unlike kube-controller-manager and kube-apiserver, which take the trust domain from the `--service-account-spiffe-trust-domain` flag, kubelet takes these settings from its configuration file, because new kubelet settings are added there rather than as command-line flags.
 
 #### Trust Anchors and TLS Handshake
 
@@ -738,7 +738,7 @@ kubelet could verify the certificate chain by itself, but it can't do the live c
 - The node authorizer only lets a kubelet read the pods that run on its own node, and the service accounts that those pods use.
 - The client, such as a metrics collector, usually runs on another node.
 
-kubelet therefore asks kube-apiserver, which can see every pod, in the same way that it uses `TokenReview` for tokens. The pre-KEP proposed the same design.
+kubelet therefore asks kube-apiserver, which can see every pod, in the same way that it uses `TokenReview` for tokens.
 
 ### Relationship to Other Signers
 
@@ -1092,10 +1092,9 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 
 ## Implementation History
 
-- 2026-06-03: Pre-KEP "Service Account Certificates" drafted.
 - 2026-09-29: KEP-6283 merged, establishing that platform signers carry pod information in extensions rather than in the Subject.
 - 2026-12-07: Initial KEP draft.
-- 2026-12-21: Added the `CertificateReview` API and kubelet authentication, phases 4 and 5 of the pre-KEP, to this KEP.
+- 2026-12-21: Added the `CertificateReview` API and kubelet authentication.
 - 2026-12-22: Split the feature gates by component, added the `CertificateReview` extensibility rules, and aligned the signer design with the alpha implementation.
 - 2026-12-23: Aligned the `CertificateReview`, kubelet, and test plan details with the alpha implementation, and added the OIDC-style discovery alternative.
 
@@ -1111,7 +1110,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 
 - **Implement the reserved `kubernetes.io/kube-apiserver-client-pod` signer.**
   - Rejected: the certificates are general-purpose SPIFFE workload identities, used for pod-to-pod mTLS and federation as well as for kube-apiserver. A name tied to kube-apiserver clients would mislead relying parties and third-party implementers.
-- **Name the signer `kubernetes.io/service-account` (as in the pre-KEP) or `kubernetes.io/service-account-certificates`.**
+- **Name the signer `kubernetes.io/service-account` or `kubernetes.io/service-account-certificates`.**
   - Rejected: `kubernetes.io/service-account` is easy to confuse with existing names for service account tokens, such as the `kubernetes.io/service-account-token` Secret type and the `kubernetes.io/service-account.name` and `kubernetes.io/service-account.uid` Secret annotations.
   - Rejected: a `-certificates` suffix is redundant, because every signer issues certificates. Existing `kubernetes.io` signers are named for what the certificate is for (`kube-apiserver-client`, `kubelet-serving`, `kube-apiserver-serving`, `service-serving`). `kubernetes.io/service-account-identity` follows that pattern: the certificate is the service account's workload identity.
 - **Sign workload certificates with the `--client-ca-file` CA.**
@@ -1119,7 +1118,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - **Put pod information in the Subject (`CN`, `O`, `uid`).**
   - Rejected for the reasons given in the KEP-6283 review: the Subject is interpreted by the generic certificate authenticator, and pod information belongs in a Kubernetes-specific extension.
 - **Encode `PodIdentity` as an ASN.1 `SEQUENCE` instead of JSON.**
-  - Considered. JSON, as proposed in the pre-KEP, is easier for relying parties to parse and to extend. The extension is small, so encoding efficiency doesn't matter.
+  - Considered. JSON is easier for relying parties to parse and to extend. The extension is small, so encoding efficiency doesn't matter.
 - **Use the SPIFFE path `/ns/<namespace>/sa/<name>`, as some service meshes do.**
   - Rejected: a Kubernetes-defined path, `/serviceaccount/<namespace>/<name>`, avoids implying compatibility with any particular mesh's authorization model.
 - **Rely on an external SPIFFE implementation or service mesh.**
@@ -1135,7 +1134,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - **Review certificates through the existing `TokenReview` API, for example by passing the certificate chain as the token.**
   - Rejected: `TokenReview` is defined for bearer tokens. Its `spec.token` is a secret, and its `audiences` don't apply to certificates. Mixing the two credential types in one API would make its documentation, audit policies, and authorization confusing.
 - **Leave `CertificateReview` and kubelet authentication to a follow-up KEP.**
-  - Considered: that would shrink this KEP. They are included because the pre-KEP plans them as part of the same feature, and because designing `CertificateReview` together with its first consumer, kubelet, keeps the API grounded in a real use case. kubelet is also one of the main places where workloads send bearer tokens today.
+  - Considered: that would shrink this KEP. They are included because designing `CertificateReview` together with its first consumer, kubelet, keeps the API grounded in a real use case, and because kubelet is one of the main places where workloads send bearer tokens today.
 - **Review every certificate type that kube-apiserver accepts, as `TokenReview` does for tokens.**
   - Deferred: the request and response would stay as simple, but the rules would not:
     - authenticating-proxy certificates only mean something together with the proxy's `X-Remote-*` headers, so they can't be reviewed from a certificate alone;
