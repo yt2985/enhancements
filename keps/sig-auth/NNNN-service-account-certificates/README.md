@@ -484,7 +484,7 @@ The second change is required because clients such as Go's `crypto/tls` only sen
 
 #### Authentication Algorithm
 
-The authenticator is a new request authenticator, added to the authenticator chain directly after the existing `--client-ca-file` authenticator.
+The authenticator is a new request authenticator, added to the authenticator chain after the front-proxy authenticator and directly before the existing `--client-ca-file` authenticator. Running it before `--client-ca-file` keeps valid short-lived service account certificates out of `apiserver_client_certificate_expiration_seconds`, which the generic certificate authenticator records before verifying the chain, so they don't trigger client-certificate expiry alerts such as `KubeClientCertificateExpiration`. It also ensures that a valid service account certificate is always handled as a service account even if a CA is accidentally shared (certificates without a SPIFFE ID in the local trust domain, and any that fail validation, still continue to `--client-ca-file`, so a dedicated CA is still required).
 
 **Selection.** It acts only on requests whose leaf client certificate has a URI SAN with the `spiffe` scheme and the local trust domain. It ignores all other requests, so they continue to other authenticators. If the URI SAN names another trust domain, it still ignores the request, but logs both trust domains at level 4 and counts the request with `result="other_trust_domain"`, so that a trust domain mismatch doesn't fail silently (see [Troubleshooting](#troubleshooting)).
 
@@ -744,7 +744,7 @@ Unlike kube-controller-manager and kube-apiserver, which take the trust domain f
 
 #### kubelet Authentication Algorithm
 
-A new authenticator is added to kubelet's authenticator chain, after the `clientCAFile` authenticator and before bearer token authentication:
+A new authenticator is added to kubelet's authenticator chain, after the front-proxy authenticator and directly before the `clientCAFile` authenticator, for the same reason as in kube-apiserver (so valid short-lived service account certificates aren't recorded in the client certificate expiration histogram):
 
 1. **Selection:** it acts only on requests whose leaf client certificate has a `spiffe` URI SAN in the local trust domain, and ignores all other requests.
 2. **Local check:** it verifies the chain against the trust anchors, with the `clientAuth` extended key usage. It rejects untrusted certificates without calling kube-apiserver.
@@ -1124,7 +1124,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - 2026-12-21: Added the `CertificateReview` API and kubelet authentication.
 - 2026-12-22: Split the feature gates by component, added the `CertificateReview` extensibility rules, and aligned the signer design with the alpha implementation.
 - 2026-12-23: Aligned the `CertificateReview`, kubelet, and test plan details with the alpha implementation, and added the OIDC-style discovery alternative.
-- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle, added a check that the pod runs on the node that the certificate names, made trust domain mismatches visible in metrics and logs, renamed the client-go feature gate to `ClientsAllowServiceAccountCertificates`, and let client-go also read separate key and certificate chain files.
+- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle, added a check that the pod runs on the node that the certificate names, made trust domain mismatches visible in metrics and logs, renamed the client-go feature gate to `ClientsAllowServiceAccountCertificates`, let client-go also read separate key and certificate chain files, and moved the authenticator ahead of the `--client-ca-file` authenticator in kube-apiserver and kubelet.
 
 ## Drawbacks
 
