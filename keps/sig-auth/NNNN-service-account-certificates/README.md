@@ -493,9 +493,10 @@ The authenticator is a new request authenticator, added to the authenticator cha
 3. **PodIdentity extension:** parse the extension. Require its `namespace` and `serviceAccountName` to equal the SPIFFE ID's.
 4. **Live objects:** validate the service account and pod with the same rules, and the same informer-backed `ServiceAccountTokenGetter`, that kube-apiserver uses for pod-bound service account tokens:
    - the service account exists, its UID equals `serviceAccountUID`, and it has not been deleted;
-   - the pod exists, its UID equals `podUID`, and it has not been deleted.
+   - the pod exists, its UID equals `podUID`, and it has not been deleted;
+   - the pod's `spec.nodeName` equals the certificate's `nodeName`.
 
-   As with pod-bound tokens, the node name and UID are passed through to the user info without a node lookup.
+   As with pod-bound tokens, the node itself is not looked up, and the node name and UID are passed through to the user info. The node name is compared with the pod because a token is minted by kube-apiserver from its own lookups, while a certificate comes from a signer that operators may replace. The pod is already fetched, so the comparison adds no lookup.
 
 Because of step 4, deleting the pod or recreating the service account revokes the certificate immediately, without CRLs or OCSP.
 
@@ -1095,7 +1096,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - 2026-12-21: Added the `CertificateReview` API and kubelet authentication.
 - 2026-12-22: Split the feature gates by component, added the `CertificateReview` extensibility rules, and aligned the signer design with the alpha implementation.
 - 2026-12-23: Aligned the `CertificateReview`, kubelet, and test plan details with the alpha implementation, and added the OIDC-style discovery alternative.
-- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle.
+- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle, and added a check that the pod runs on the node that the certificate names.
 
 ## Drawbacks
 
