@@ -50,7 +50,7 @@ feature-gates:
   - name: KubeletServiceAccountCertificateAuthentication
     components:
       - kubelet
-  - name: InClusterServiceAccountCertificates
+  - name: ClientsAllowServiceAccountCertificates
     components:
       - client-go
 disable-supported: true

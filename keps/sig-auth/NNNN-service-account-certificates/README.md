@@ -174,7 +174,7 @@ A platform team runs an in-cluster controller. Their compliance program asks the
 1. Set `automountServiceAccountToken: false` on the pod.
 2. Mount a `podCertificate` projection for `kubernetes.io/service-account-identity`.
 3. Project the kube-apiserver trust bundle at the standard in-cluster path, so that client-go can still verify kube-apiserver.
-4. Set `K8S_SPIFFE_CREDENTIALS` so that client-go uses the certificate.
+4. Set `K8S_SPIFFE_CREDENTIALS_BUNDLE` to the bundle's path, and, while the client-go gate is alpha, `KUBE_FEATURE_ClientsAllowServiceAccountCertificates=true`, so that client-go uses the certificate (see [client-go Support](#client-go-support)).
 
 kube-apiserver authenticates the controller as `system:serviceaccount:<namespace>:<name>`, and the team's existing RBAC bindings keep working. If the pod is deleted, its certificate stops authenticating immediately, as a pod-bound token would.
 
@@ -471,6 +471,8 @@ A new dynamic CA content provider builds a certificate pool from the union of th
 
 Because trust comes from the ClusterTrustBundle API rather than from a file, kube-apiserver does not depend on which component signs the certificates. It works with the built-in signer or a third-party signer, and picks up CA rotations without a restart.
 
+**Mismatch detection.** kube-apiserver also watches the signer's other bundles. A bundle whose two labels are equal but name another trust domain is what the built-in publisher creates when kube-controller-manager uses a different `--service-account-spiffe-trust-domain`. kube-apiserver doesn't trust such bundles, but logs a message that names them when they appear or when the set of them changes. Bundles whose two labels differ, such as [federation](#federation) bundles, are expected and not reported.
+
 #### TLS Handshake
 
 When the authenticator is enabled, kube-apiserver makes two changes to its serving TLS configuration:
@@ -484,9 +486,9 @@ The second change is required because clients such as Go's `crypto/tls` only sen
 
 The authenticator is a new request authenticator, added to the authenticator chain directly after the existing `--client-ca-file` authenticator.
 
-**Selection.** It acts only on requests whose leaf client certificate has a URI SAN with the `spiffe` scheme and the local trust domain. It ignores all other requests, so they continue to other authenticators.
+**Selection.** It acts only on requests whose leaf client certificate has a URI SAN with the `spiffe` scheme and the local trust domain. It ignores all other requests, so they continue to other authenticators. If the URI SAN names another trust domain, it still ignores the request, but logs both trust domains at level 4 and counts the request with `result="other_trust_domain"`, so that a trust domain mismatch doesn't fail silently (see [Troubleshooting](#troubleshooting)).
 
-**Validation.** For selected certificates, it does the following, and rejects the request at the first failure:
+**Validation.** For selected certificates, it does the following, and stops at the first check that fails:
 
 1. **Chain:** verify the chain against the trust source pool, using the intermediates the client presented, with the `clientAuth` extended key usage, at the current time.
 2. **SPIFFE ID:** require exactly one URI SAN, whose path is `/serviceaccount/<namespace>/<name>` with a valid namespace name and service account name.
@@ -497,6 +499,8 @@ The authenticator is a new request authenticator, added to the authenticator cha
    - the pod's `spec.nodeName` equals the certificate's `nodeName`.
 
    As with pod-bound tokens, the node itself is not looked up, and the node name and UID are passed through to the user info. The node name is compared with the pod because a token is minted by kube-apiserver from its own lookups, while a certificate comes from a signer that operators may replace. The pod is already fetched, so the comparison adds no lookup.
+
+**Failures.** When a check fails, the authenticator returns an error, as other kube-apiserver authenticators do. kube-apiserver then tries its remaining authenticators, as it does today when a `--client-ca-file` certificate fails to verify. If the request also carries a valid bearer token, the token authenticates it, and the failed certificate grants nothing. If no authenticator succeeds, kube-apiserver rejects the request with `401 Unauthorized`; a request with a failed certificate is never treated as anonymous. Failures are counted in `apiserver_authentication_serviceaccount_certificate_attempts_total` by reason, so they stay visible even when another credential authenticates the request.
 
 Because of step 4, deleting the pod or recreating the service account revokes the certificate immediately, without CRLs or OCSP.
 
@@ -546,14 +550,37 @@ The two certificate authenticators never share trust:
 
 ### client-go Support
 
-client-go gains opt-in support, gated by the client-go feature gate `InClusterServiceAccountCertificates`. While the gate is alpha, workloads enable it with the `KUBE_FEATURE_InClusterServiceAccountCertificates=true` environment variable.
+client-go can authenticate with the pod's certificate instead of its service account token. A workload opts in with environment variables:
 
-- **Opt-in.** When the gate is enabled and the `K8S_SPIFFE_CREDENTIALS` environment variable is set, `rest.InClusterConfig()` uses the credential bundle at that path as its client certificate. The bundle is the PEM file written by a `podCertificate` projection's `credentialBundlePath`, containing the private key followed by the certificate chain.
-- **Rotation.** client-go uses its existing file-based client certificate rotation, which reloads the files and rotates connections when the certificate changes. Reading the key and chain from a single file means client-go never pairs a new key with an old certificate during rotation.
+| Environment variable | Purpose | Needed |
+| :---- | :---- | :---- |
+| `KUBE_FEATURE_ClientsAllowServiceAccountCertificates=true` | Enables the client-go feature gate `ClientsAllowServiceAccountCertificates`, which is alpha and off by default. client-go is a library without command-line flags, so it reads its feature gates from environment variables named `KUBE_FEATURE_<gate name>`. | Only while the gate is off by default. |
+| `K8S_SPIFFE_CREDENTIALS_BUNDLE=<path>` | Names the credential bundle: the file at the projection's `credentialBundlePath`, which holds the private key followed by the certificate chain. This is the recommended form. | Either this variable, or the next two. |
+| `K8S_SPIFFE_KEY=<path>` and `K8S_SPIFFE_CERTIFICATE_CHAIN=<path>` | Name separate key and certificate chain files: the files at the projection's `keyPath` and `certificateChainPath`. | Both together. Ignored if `K8S_SPIFFE_CREDENTIALS_BUNDLE` is set. |
+
+For example, a container that mounts the `workload-identity` volume from [Trust Anchor Distribution](#trust-anchor-distribution) sets:
+
+```yaml
+containers:
+- name: controller
+  image: registry.example/controller:v1
+  env:
+  - name: KUBE_FEATURE_ClientsAllowServiceAccountCertificates  # only while the gate is alpha
+    value: "true"
+  - name: K8S_SPIFFE_CREDENTIALS_BUNDLE
+    value: /var/run/workload-identity/credentials.pem
+  volumeMounts:
+  - name: workload-identity
+    mountPath: /var/run/workload-identity
+    readOnly: true
+```
+
+- **Opt-in.** When the gate is enabled and the credential variables are set, `rest.InClusterConfig()` uses those files as its client certificate. If no credential variable is set, client-go uses the service account token as before. The gate only allows certificate authentication, and the variables opt a workload in, so turning the gate on by default in beta doesn't change workloads that don't set them. If `K8S_SPIFFE_CREDENTIALS_BUNDLE` is set, client-go uses it and ignores `K8S_SPIFFE_KEY` and `K8S_SPIFFE_CERTIFICATE_CHAIN`, because the bundle is always read consistently. `rest.InClusterConfig()` returns an error, instead of falling back to the token, if the files are missing or malformed, if the key doesn't match the certificate, or if only one of `K8S_SPIFFE_KEY` and `K8S_SPIFFE_CERTIFICATE_CHAIN` is set without the bundle variable.
+- **Rotation.** client-go uses its existing file-based client certificate rotation, which reloads the files and rotates connections when the certificate changes. Reading the key and chain from a single file means client-go never pairs a new key with an old certificate during rotation. With separate files, the two reads can fall on either side of a rotation. client-go detects that the key doesn't match the certificate and reads both files again; kubelet replaces them together, so the second read is consistent.
 - **No token.** When this mode is used, client-go does not send the service account token.
 - **Server trust is unchanged.** client-go still verifies kube-apiserver with the CA bundle at the standard in-cluster path. Pods that disable token automounting must project a kube-apiserver trust bundle at that path themselves, for example the `kubernetes.io/kube-apiserver-serving` ClusterTrustBundle or the `kube-root-ca.crt` ConfigMap.
 
-Beta will align the environment variable's contents with the SPIFFE Filesystem Delivery directory layout once that specification is final. Client libraries only need the credential bundle from it, not its trust anchors.
+In alpha, the variables name the files that a `podCertificate` projection writes. The draft [SPIFFE Filesystem Delivery](https://github.com/spiffe/spiffe/pull/376) specification instead delivers credentials and trust anchors in a directory. Before beta, client-go will follow that layout if the specification is final, or this KEP will explain why not (see [Beta](#beta)). Client libraries only need the credentials from it, not the trust anchors.
 
 ### CertificateReview API
 
@@ -761,13 +788,14 @@ Coverage will be recorded when the implementation PRs are opened.
 
 - `k8s.io/kubernetes/pkg/controller/certificates/serviceaccountsigner` (new): certificate profile, lifetime capping, deny paths (including unsupported key types) and retry paths, and an end-to-end run of the generic signing controller.
 - `k8s.io/kubernetes/pkg/controller/certificates/clustertrustbundlepublisher`: bundle naming, labels, ownership of labeled bundles, and updates on trust bundle changes.
-- `k8s.io/apiserver/pkg/authentication/serviceaccount/certificate` (new): trust domain validation, SPIFFE ID building and strict parsing, and `PodIdentity` encoding and strict parsing.
+- `k8s.io/apiserver/pkg/authentication/serviceaccount/certificate` (new): trust domain validation, SPIFFE ID building and strict parsing, trust domain extraction, and `PodIdentity` encoding and strict parsing.
 - `k8s.io/kubernetes/cmd/kube-controller-manager/app` and `app/options`: flag validation, controller startup, and the feature gate on and off.
 - `k8s.io/apimachinery/pkg/apis/asn1`: the `PodIdentity` OID.
-- `k8s.io/apiserver/pkg/authentication/request/serviceaccountcert` (new): selection, chain verification, SPIFFE ID parsing, extension parsing, consistency checks, live-object validation, and user info.
+- `k8s.io/apiserver/pkg/authentication/request/serviceaccountcert` (new): selection, chain verification, SPIFFE ID parsing, extension parsing, consistency checks, live-object validation, user info, counting of other-trust-domain certificates, and detection of signer bundles for another trust domain.
 - `k8s.io/apiserver/pkg/server/dynamiccertificates`: acceptable-CA advertisement and the `RequestClientCert` setting.
 - `k8s.io/kubernetes/pkg/kubeapiserver/authenticator`: authenticator chain placement and client CA overlap detection.
-- `k8s.io/client-go/rest`: in-cluster configuration with `K8S_SPIFFE_CREDENTIALS`, with the gate on and off.
+- `k8s.io/client-go/rest`: in-cluster configuration with a credential bundle or with separate key and certificate chain files, invalid combinations and files, and the gate on and off.
+- `k8s.io/client-go/transport`: loading a credential bundle with a single read, and reading separate files again when the key doesn't match the certificate.
 - `k8s.io/kubernetes/pkg/apis/authentication/validation`: `CertificateReview` validation, including the size and certificate count limits.
 - `k8s.io/kubernetes/pkg/registry/authentication/certificatereview` (new): review results for valid, untrusted, expired, other-trust-domain, and deleted-pod certificates, and the returned user info.
 - `k8s.io/apiserver/pkg/authentication/authenticatorfactory` and the new client-side `CertificateReview` authenticator: selection, local chain verification, review calls, caching and its bound by `notAfter`, and failure handling.
@@ -864,14 +892,14 @@ Coverage will be recorded when the implementation PRs are opened.
   - Feature gate name: `KubeletServiceAccountCertificateAuthentication`
   - Components depending on the feature gate: `kubelet`
 - [x] Feature gate (also fill in values in `kep.yaml`)
-  - Feature gate name: `InClusterServiceAccountCertificates`
+  - Feature gate name: `ClientsAllowServiceAccountCertificates`
   - Components depending on the feature gate: client-go (in workloads)
 - [x] Other
   - Describe the mechanism:
     - The signer also requires `--service-account-certificate-signing-cert`, `--service-account-certificate-signing-key`, and `--service-account-certificate-trust-bundle`.
     - kube-apiserver serves `CertificateReview` only when `--runtime-config=authentication.k8s.io/v1alpha1=true` is also set.
     - kubelet authentication also requires `authentication.serviceAccountCertificate.enabled: true` in the kubelet configuration.
-    - Workloads opt in per pod through the `podCertificate` projection and `K8S_SPIFFE_CREDENTIALS`.
+    - Workloads opt in per pod through the `podCertificate` projection and the client-go credential environment variables (see [client-go Support](#client-go-support)).
   - Will enabling / disabling the feature require downtime of the control plane? Changing feature gates and flags requires restarting the affected component.
   - Will enabling / disabling the feature require downtime or reprovisioning of a node? No. Changing kubelet's feature gate or configuration requires restarting kubelet, which doesn't restart running pods.
 
@@ -882,7 +910,7 @@ Only when the feature is enabled, and only in these ways:
 - **TLS handshakes:** kube-apiserver requests client certificates and advertises additional acceptable CAs. kubelet does the same when its configuration enables certificate authentication. Clients that don't present certificates are unaffected.
 - **Default roles:** `system:auth-delegator` and `system:node` gain `create` on `certificatereviews`.
 
-Certificates are issued only to pods that mount the projection, and only clients that opt in use them.
+Certificates are issued only to pods that mount the projection, and only clients that opt in use them. client-go uses a certificate only when its credential environment variables are set, even after its gate is on by default in beta.
 
 ###### Can the feature be disabled once it has been enabled (i.e. can we roll back the enablement)?
 
@@ -921,7 +949,7 @@ Workloads that don't use the feature are not affected.
 ###### What specific metrics should inform a rollback?
 
 - **Signer errors:** an increase in `serviceaccount_certificate_signer_requests_total{result="error"}` or `{result="failed"}`.
-- **Authentication failures:** an increase in `apiserver_authentication_serviceaccount_certificate_attempts_total` with a result other than `success`.
+- **Authentication failures:** an increase in `apiserver_authentication_serviceaccount_certificate_attempts_total` with `result` `untrusted`, `invalid_identity`, or `invalidated`. An increase in `other_trust_domain` usually means a trust domain mismatch (see [Troubleshooting](#troubleshooting)).
 - **kubelet review failures:** an increase in kubelet's `apiserver_delegated_certificate_authn_request_total` with a code other than `201`.
 - **Overlapping trust:** `apiserver_authentication_serviceaccount_certificate_client_ca_overlap` greater than zero.
 
@@ -961,7 +989,7 @@ No. The unimplemented `kubernetes.io/kube-apiserver-client-pod` reservation is r
 - [x] Metrics
   - Metric name: `serviceaccount_certificate_signer_requests_total{result}`
   - Metric name: `serviceaccount_certificate_signer_issuance_duration_seconds`
-  - Metric name: `apiserver_authentication_serviceaccount_certificate_attempts_total{result, source}`
+  - Metric name: `apiserver_authentication_serviceaccount_certificate_attempts_total{result, source}`, where `result` is `success`, `untrusted`, `invalid_identity`, `invalidated`, or `other_trust_domain`
   - Metric name: `apiserver_authentication_serviceaccount_certificate_duration_seconds`
   - Metric name: `apiserver_delegated_certificate_authn_request_total{code}`
   - Metric name: `apiserver_delegated_certificate_authn_request_duration_seconds{code}`
@@ -1055,10 +1083,10 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 ###### What are other known failure modes?
 
 - **Trust domain mismatch.**
-  - Detection: `apiserver_authentication_serviceaccount_certificate_attempts_total{result="invalid_identity"}` increases. Requests fail with `401 Unauthorized`.
+  - Detection: `apiserver_authentication_serviceaccount_certificate_attempts_total{result="other_trust_domain"}` increases, and `apiserver_authentication_serviceaccount_certificate_trust_anchors` is usually 0. Requests that rely on the certificates fail with `401 Unauthorized`.
   - Mitigations: make kube-controller-manager's and kube-apiserver's `--service-account-spiffe-trust-domain` match.
-  - Diagnostics: kube-apiserver logs at level 4 name the trust domain it expected.
-  - Testing: covered by integration tests.
+  - Diagnostics: kube-apiserver logs at level 4 name the certificate's trust domain and the one it expected. kube-apiserver also logs a message, at the default level, that names the signer bundles published for another trust domain.
+  - Testing: covered by unit and integration tests.
 - **Missing or stale trust anchors.**
   - Detection: `{result="untrusted"}` increases, and `apiserver_authentication_serviceaccount_certificate_trust_anchors` is 0.
   - Mitigations: check that the publisher is running and that the ClusterTrustBundle labels match the trust domain.
@@ -1071,7 +1099,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
   - Testing: covered by unit tests.
 - **Clients that don't send their certificate.**
   - Detection: requests from opted-in clients are anonymous or rejected, and the attempts metric does not change.
-  - Mitigations: check that the server advertises the service account CA, and that the client uses the projected credential bundle.
+  - Mitigations: check that the server advertises the service account CA, and that the client's credential environment variables name the projected files.
 - **`CertificateReview` not served.**
   - Detection: kubelet's `apiserver_delegated_certificate_authn_request_total{code="404"}` increases, and kubelet logs review errors.
   - Mitigations: enable the `CertificateReview` gate and `authentication.k8s.io/v1alpha1` on kube-apiserver, or disable certificate authentication on kubelet.
@@ -1096,7 +1124,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - 2026-12-21: Added the `CertificateReview` API and kubelet authentication.
 - 2026-12-22: Split the feature gates by component, added the `CertificateReview` extensibility rules, and aligned the signer design with the alpha implementation.
 - 2026-12-23: Aligned the `CertificateReview`, kubelet, and test plan details with the alpha implementation, and added the OIDC-style discovery alternative.
-- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle, and added a check that the pod runs on the node that the certificate names.
+- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle, added a check that the pod runs on the node that the certificate names, made trust domain mismatches visible in metrics and logs, renamed the client-go feature gate to `ClientsAllowServiceAccountCertificates`, and let client-go also read separate key and certificate chain files.
 
 ## Drawbacks
 
