@@ -404,7 +404,6 @@ metadata:
   # Signer-linked bundle names must start with the signer name, with "/" replaced by ":".
   name: kubernetes.io:service-account-identity:<hash-of-trust-anchors>
   labels:
-    certificates.k8s.io/version: live
     certificates.k8s.io/workload-trust-domain: cluster-a.example.com
     certificates.k8s.io/peer-trust-domain: cluster-a.example.com
 spec:
@@ -419,9 +418,8 @@ The labels follow the ideas in the [SPIFFE Filesystem Delivery](https://github.c
 
 - **`certificates.k8s.io/workload-trust-domain`:** the trust domain of the workloads that should consume the bundle.
 - **`certificates.k8s.io/peer-trust-domain`:** the trust domain whose certificates the bundle validates. The bundle for the cluster's own certificates has both labels set to the local trust domain.
-- **`certificates.k8s.io/version`:** always `live` for bundles published by the built-in controller.
 
-**Ownership.** The publisher only creates, updates, and deletes the signer's bundles that carry all three of its labels. It leaves every other bundle for the signer alone, such as the bundles that operators create for peer trust domains (see [Federation](#federation)). One consequence: if an operator changes the trust domain, the bundle with the old labels stays until the operator deletes it.
+**Ownership.** The publisher only creates, updates, and deletes the signer's bundles that carry both of its labels, that is, bundles whose two trust-domain labels both name the local trust domain. Additional trust anchors for the local trust domain therefore belong in the `--service-account-certificate-trust-bundle` file, not in a separate bundle. The publisher leaves every other bundle for the signer alone, such as the bundles that operators create for peer trust domains (see [Federation](#federation)). One consequence: if an operator changes the trust domain, the bundle with the old labels stays until the operator deletes it.
 
 Pods consume the bundles with a ClusterTrustBundle projection. For example, a pod that both presents and verifies service account certificates mounts:
 
@@ -1097,6 +1095,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - 2026-12-21: Added the `CertificateReview` API and kubelet authentication.
 - 2026-12-22: Split the feature gates by component, added the `CertificateReview` extensibility rules, and aligned the signer design with the alpha implementation.
 - 2026-12-23: Aligned the `CertificateReview`, kubelet, and test plan details with the alpha implementation, and added the OIDC-style discovery alternative.
+- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle.
 
 ## Drawbacks
 
@@ -1119,6 +1118,8 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
   - Rejected for the reasons given in the KEP-6283 review: the Subject is interpreted by the generic certificate authenticator, and pod information belongs in a Kubernetes-specific extension.
 - **Encode `PodIdentity` as an ASN.1 `SEQUENCE` instead of JSON.**
   - Considered. JSON is easier for relying parties to parse and to extend. The extension is small, so encoding efficiency doesn't matter.
+- **Label trust bundles with a version, for example `certificates.k8s.io/version: live`, to mark the bundles that verifiers should use now.**
+  - Deferred: with a single value, no consumer would need to read it, and CA rotation works within one bundle that holds both the old and the new CA. A version label can be added with a second value if staged trust bundles become necessary. The publisher adds missing labels when it updates its bundle, so existing clusters would pick it up.
 - **Use the SPIFFE path `/ns/<namespace>/sa/<name>`, as some service meshes do.**
   - Rejected: a Kubernetes-defined path, `/serviceaccount/<namespace>/<name>`, avoids implying compatibility with any particular mesh's authorization model.
 - **Rely on an external SPIFFE implementation or service mesh.**
