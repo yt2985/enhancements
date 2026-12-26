@@ -471,8 +471,6 @@ A new dynamic CA content provider builds a certificate pool from the union of th
 
 Because trust comes from the ClusterTrustBundle API rather than from a file, kube-apiserver does not depend on which component signs the certificates. It works with the built-in signer or a third-party signer, and picks up CA rotations without a restart.
 
-**Mismatch detection.** kube-apiserver also watches the signer's other bundles. A bundle whose two labels are equal but name another trust domain is what the built-in publisher creates when kube-controller-manager uses a different `--service-account-spiffe-trust-domain`. kube-apiserver doesn't trust such bundles, but logs a message that names them when they appear or when the set of them changes. Bundles whose two labels differ, such as [federation](#federation) bundles, are expected and not reported.
-
 #### TLS Handshake
 
 When the authenticator is enabled, kube-apiserver makes two changes to its serving TLS configuration:
@@ -791,7 +789,7 @@ Coverage will be recorded when the implementation PRs are opened.
 - `k8s.io/apiserver/pkg/authentication/serviceaccount/certificate` (new): trust domain validation, SPIFFE ID building and strict parsing, trust domain extraction, and `PodIdentity` encoding and strict parsing.
 - `k8s.io/kubernetes/cmd/kube-controller-manager/app` and `app/options`: flag validation, controller startup, and the feature gate on and off.
 - `k8s.io/apimachinery/pkg/apis/asn1`: the `PodIdentity` OID.
-- `k8s.io/apiserver/pkg/authentication/request/serviceaccountcert` (new): selection, chain verification, SPIFFE ID parsing, extension parsing, consistency checks, live-object validation, user info, counting of other-trust-domain certificates, and detection of signer bundles for another trust domain.
+- `k8s.io/apiserver/pkg/authentication/request/serviceaccountcert` (new): selection, chain verification, SPIFFE ID parsing, extension parsing, consistency checks, live-object validation, user info, event filtering on matching ClusterTrustBundles, and counting of other-trust-domain certificates.
 - `k8s.io/apiserver/pkg/server/dynamiccertificates`: acceptable-CA advertisement and the `RequestClientCert` setting.
 - `k8s.io/kubernetes/pkg/kubeapiserver/authenticator`: authenticator chain placement and client CA overlap detection.
 - `k8s.io/client-go/rest`: in-cluster configuration with a credential bundle or with separate key and certificate chain files, invalid combinations and files, and the gate on and off.
@@ -1085,7 +1083,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - **Trust domain mismatch.**
   - Detection: `apiserver_authentication_serviceaccount_certificate_attempts_total{result="other_trust_domain"}` increases, and `apiserver_authentication_serviceaccount_certificate_trust_anchors` is usually 0. Requests that rely on the certificates fail with `401 Unauthorized`.
   - Mitigations: make kube-controller-manager's and kube-apiserver's `--service-account-spiffe-trust-domain` match.
-  - Diagnostics: kube-apiserver logs at level 4 name the certificate's trust domain and the one it expected. kube-apiserver also logs a message, at the default level, that names the signer bundles published for another trust domain.
+  - Diagnostics: kube-apiserver logs at level 4 name the certificate's trust domain and the one it expected.
   - Testing: covered by unit and integration tests.
 - **Missing or stale trust anchors.**
   - Detection: `{result="untrusted"}` increases, and `apiserver_authentication_serviceaccount_certificate_trust_anchors` is 0.
@@ -1124,7 +1122,7 @@ No. Node-side work is the existing PodCertificateRequest projection, plus kubele
 - 2026-12-21: Added the `CertificateReview` API and kubelet authentication.
 - 2026-12-22: Split the feature gates by component, added the `CertificateReview` extensibility rules, and aligned the signer design with the alpha implementation.
 - 2026-12-23: Aligned the `CertificateReview`, kubelet, and test plan details with the alpha implementation, and added the OIDC-style discovery alternative.
-- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle, added a check that the pod runs on the node that the certificate names, made trust domain mismatches visible in metrics and logs, renamed the client-go feature gate to `ClientsAllowServiceAccountCertificates`, let client-go also read separate key and certificate chain files, and moved the authenticator ahead of the `--client-ca-file` authenticator in kube-apiserver and kubelet.
+- 2026-12-25: Removed the `certificates.k8s.io/version` label from the published ClusterTrustBundle, added a check that the pod runs on the node that the certificate names, made trust domain mismatches on incoming requests visible in metrics and logs, renamed the client-go feature gate to `ClientsAllowServiceAccountCertificates`, let client-go also read separate key and certificate chain files, and moved the authenticator ahead of the `--client-ca-file` authenticator in kube-apiserver and kubelet.
 
 ## Drawbacks
 
